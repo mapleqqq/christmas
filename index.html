@@ -331,7 +331,7 @@ const CONFIG = {
   title: 'Merry Christmas',
   line1: ['亲爱的朋友，', '顺其自然，'],
   line2: ['首先你要开心，', '其次都是其次'],
-  theme: 'emerald', // 'pine' 雪松绿配金 · 'silver' 银蓝雪夜 · 'emerald' 祖母绿 · 'champagne' 香槟金 · 'rose' 玫瑰
+  theme: 'sakura', // 'sakura' 绯樱粉 · 'pine' 雪松绿配金 · 'silver' 银蓝雪夜 · 'emerald' 祖母绿 · 'champagne' 香槟金 · 'rose' 玫瑰
   credits: [['', '亲爱的朋友，顺其自然，\n首先你要开心，其次都是其次'], ['from', '小黎']],  // 开场字幕：[小字标签, 正文]，正文里 \n 换行
   photos: []        // 页面自带、所有人都能看到的照片：{ src: '图片地址', caption: '一句话' }
 };
@@ -389,6 +389,10 @@ setTitles(); fitTitle(); addEventListener('resize', fitTitle); if (document.font
 
 /* ---------- palettes (linear HDR) ---------- */
 const THEMES = {
+  sakura: { sky:[.0035,.0015,.008], hor:[.013,.0042,.016], glow:[.05,.013,.034], pool:[1,.38,.6],
+    rose:[1,.17,.42], ivory:[1,.62,.76],
+    garA:[1,.6,.74], garB:[1,.5,.7], star:[1,.66,.79], gold:[1,.45,.66], dust:[1,.62,.76], snow:[1,.86,.93],
+    lights:[[1,.8,.88,.5],[1,.5,.7,.35],[1,.95,.97,.15]] },
   pine: { sky:[.0035,.005,.014], hor:[.016,.02,.04], glow:[.06,.055,.07], pool:[1,.72,.42],
     bodyA:[.02,.08,.04], bodyB:[.12,.4,.2], frost:[.95,.97,1], glint:[1,.92,.75],
     garA:[1,.78,.42], garB:[1,.88,.62], star:[1,.86,.55], gold:[1,.76,.42], dust:[1,.85,.6], snow:[.92,.94,1],
@@ -410,7 +414,8 @@ const THEMES = {
     garA:[1,.72,.5], garB:[1,.86,.92], star:[1,.88,.8], gold:[1,.72,.6], dust:[1,.78,.75], snow:[.9,.88,1],
     lights:[[1,.86,.8,.5],[1,.45,.6,.3],[1,.7,.35,.2]] }
 };
-const TH = THEMES[CONFIG.theme] || THEMES.emerald;
+const TH = THEMES[CONFIG.theme] || THEMES.sakura;
+if (!TH.rose) { TH.rose = THEMES.sakura.rose; TH.ivory = THEMES.sakura.ivory; }   // the tree itself is always sakura pink
 
 /* ---------- particles ---------- */
 const mulberry = a => () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
@@ -422,8 +427,6 @@ const sc3 = (c, k) => [c[0] * k, c[1] * k, c[2] * k];
 const TREE = { base: .85, h: 10.4, r: 4.35, tiers: 7 };
 TREE.top = TREE.base + TREE.h;
 const STAR_Y = TREE.top + .42;
-function envR(y) { const t = (y - TREE.base) / TREE.h; if (t < 0 || t > 1) return 0; const s = (t * TREE.tiers) % 1; return TREE.r * Math.pow(1 - t, .92) * (.6 + .4 * Math.pow(1 - s, 1.8)) + .03; }
-
 const N = { light: Math.round(460 * Math.max(QUAL, .75)), star: 1400, garA: Math.round(24000 * QUAL), garB: Math.round(7000 * QUAL),
   body: Math.round(150000 * QUAL), dust: Math.round(9000 * QUAL), glit: Math.round(5000 * QUAL), snow: Math.round(4600 * QUAL) };
 const OFF = {}; { let o = 0; for (const k of ['light', 'star', 'garA', 'garB', 'body', 'dust', 'glit', 'snow']) { OFF[k] = o; o += N[k]; } OFF.total = o; }
@@ -442,60 +445,76 @@ function galaxy() {
   const a = R() < .12 ? R() * 6.2832 : arm * 2.0944 + Math.log(r) * 2.6 + gauss() * .12;
   return [Math.cos(a) * r, .18 + Math.abs(gauss()) * .45 + (R() < .08 ? R() * 2.5 : 0), Math.sin(a) * r];
 }
-const BR = []; let brW = 0;
-for (let w = 0, WH = 24; w < WH; w++) {
-  const t = .012 + .955 * Math.pow(w / (WH - 1), 1.04), y = TREE.base + t * TREE.h;
-  const nb = Math.round(6 + 15 * (1 - t)), a0 = R() * 6.2832;
+/* ---------- the sakura crystal tree (shape from 「绯樱星门」): 41 whorls of drooping, up-curled boughs, frost needles, a soft inner crown ---------- */
+const TK = TREE.h / 4.67, Y0 = -2.28;   // model units -> scene units
+const sgn = () => 2 * R() - 1;
+const roseTint = s => {   // wine in the depths -> rose -> pearl at the tips
+  const ro = TH.rose, iv = TH.ivory, k = cl01((s - .51) * 1.62), m = sm01(.13, .78, s);
+  const wine = mix3([ro[0] * .42, ro[1] * .115, ro[2] * .31], sc3(ro, .52), s), blush = mix3(sc3(ro, .86), iv, k);
+  return mix3(wine, blush, m);
+};
+const cl01 = x => Math.min(1, Math.max(0, x)), sm01 = (a, b, x) => { const t = cl01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+const LEAF = [], TIPS = [];   // LEAF: [x, y, z, shade, size, gain]
+for (let lv = 0; lv < 41; lv++) {
+  const h = .025 + .945 * lv / 40, nb = Math.round(22 - 10 * h);
   for (let b = 0; b < nb; b++) {
-    const L = envR(Math.min(y + .12, TREE.top)) * (.86 + R() * .2);
-    if (L < .08) continue;
-    brW += Math.pow(L, 1.35);
-    BR.push({ y, ang: a0 + b / nb * 6.2832 + (R() - .5) * .4, L, droop: .2 + R() * .22, cw: brW });
+    const a = b * 6.28319 / nb + lv * 2.39996 + sgn() * .122, ht = h + sgn() * .02;
+    const reach = 1.76 * Math.pow(1 - ht, .79) * (.91 + .19 * R()) * (1 + .067 * Math.cos(39.58 * ht + .7 * Math.sin(3 * a)));
+    const rootY = -2.23 + ht * 4.63, bend = sgn() * .18, tilt = sgn() * .1, shoots = 11 + Math.round(reach * 9);
+    const at = (u, s) => {
+      const sw = a + bend * u + .059 * Math.sin(Math.PI * u), r = reach * u;
+      return [Math.cos(sw) * r - Math.sin(sw) * s, rootY + reach * (-.18 * Math.sin(Math.PI * u) + .045 * u + .105 * u * u * u + tilt * u) + .33 * Math.abs(s), Math.sin(sw) * r + Math.cos(sw) * s];
+    };
+    for (let j = 0; j < shoots; j++) {
+      const bu = .12 + .86 * (j + R() * .85) / shoots, wing = (.038 + .21 * reach) * Math.pow(Math.sin(Math.PI * bu), .67);
+      for (const side of [-1, 1]) {
+        const n = 2 + ((R() * 3) | 0);
+        for (let k = 0; k < n; k++) {
+          const lat = (k + R()) / n, u = Math.min(1.065, bu + .096 * lat + sgn() * .015), p = at(u, side * wing * lat + sgn() * .017);
+          p[1] += sgn() * (.018 + .018 * reach);
+          const fr = cl01(.12 + R() * .58 + .21 * lat + .16 * u);
+          LEAF.push([p[0], p[1], p[2], fr, .0045 + Math.pow(R(), 2.6) * .019 + (fr > .9 ? .004 : 0), 1]);
+        }
+        if (bu > .5 && R() < .2) {   // a frosted crystal needle: a short bright line of grains, thicker at its shoulder
+          const p0 = at(bu, side * wing * .5), p1 = at(bu + .1, side * wing * 1.05), L = .075 + .1 * R(), d = [p1[0] - p0[0], p1[1] - p0[1] + sgn() * .04, p1[2] - p0[2]], dl = Math.hypot(...d) || 1;
+          for (let k = 0; k < 9; k++) { const f = k / 8 * L / dl; LEAF.push([p0[0] + d[0] * f, p0[1] + d[1] * f, p0[2] + d[2] * f, .93 + .07 * R(), .006 + .009 * Math.sin(Math.PI * Math.pow((k + .5) / 9, .6)), 1.15]); }
+        }
+      }
+    }
+    TIPS.push(at(.8 + R() * .22, 0));
   }
 }
-function pickBranch() { const x = R() * brW; let lo = 0, hi = BR.length - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (BR[m].cw < x) lo = m + 1; else hi = m; } return BR[lo]; }
-function onBranch(br, s, spread) {
-  const ca = Math.cos(br.ang), sa = Math.sin(br.ang), d = s * br.L;
-  let x = ca * d, z = sa * d, y = br.y + (.12 * s - br.droop * s * s) * br.L * .55;
-  if (spread) {
-    const side = gauss() * (.03 + .16 * s), up = gauss() * (.025 + .07 * s) - .03 * s, al = gauss() * .045;
-    x += -sa * side + ca * al; z += ca * side + sa * al; y += up;
-  }
-  return [x, y, z];
+for (let i = 0; i < 18700; i++) {
+  const h = Math.pow(R(), 1.08), a = R() * 6.28319, sh = R(), r = 1.7 * Math.pow(1 - h, .83) * (.3 + .7 * Math.sqrt(sh)) * (.98 + .064 * Math.sin(39.27 * h + 1.22 * Math.sin(3 * a + 1.2 * h)));
+  LEAF.push([r * Math.cos(a), Y0 + 4.67 * h + .035 * Math.sin(a * 5 + 19 * h), r * Math.sin(a), cl01(.08 + .45 * sh + .26 * R()), .005 + .012 * R(), 1]);
 }
+for (let i = LEAF.length - 1; i > 0; i--) { const j = (R() * (i + 1)) | 0, t = LEAF[i]; LEAF[i] = LEAF[j]; LEAF[j] = t; }   // shuffled: density slider and the reflection draw a prefix
+const BODYK = .8, SIZEK = 4.1;
+const toScene = p => [p[0] * TK, TREE.base + (p[1] - Y0) * TK, p[2] * TK];
 const pickW = list => { let s = 0; for (const c of list) s += c[3]; let x = R() * s; for (const c of list) { x -= c[3]; if (x <= 0) return c; } return list[0]; };
 const delayOf = y => Math.min(1, Math.max(0, (y - TREE.base) / TREE.h * .72 + R() * .28));
 
 const LIGHTS = [];
 for (let i = 0; i < N.light; i++) {
-  const br = pickBranch(), p = onBranch(br, .8 + R() * .22, false);
-  p[0] += Math.cos(br.ang) * .06; p[2] += Math.sin(br.ang) * .06; p[1] += (R() - .5) * .08;
+  const p = toScene(TIPS[(R() * TIPS.length) | 0]);
+  p[1] += (R() - .5) * .08;
   put(p[0], p[1], p[2], galaxy(), sc3(pickW(TH.lights), 2.6), 3, .13 + R() * .08, R(), delayOf(p[1]), R());
   LIGHTS.push(p);
 }
-const SV = []; for (let k = 0; k < 10; k++) { const a = Math.PI / 2 + k * Math.PI / 5, r = k % 2 ? .42 : 1; SV.push([Math.cos(a) * r, Math.sin(a) * r]); }
-const inStar = (x, y) => { let c = false; for (let i = 0, j = 9; i < 10; j = i++) { const [xi, yi] = SV[i], [xj, yj] = SV[j]; if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c; } return c; };
-for (let i = 0; i < N.star; i++) {
-  let x, y, inten, size; const m = R();
-  if (m < .55) { const k = (R() * 10) | 0, a = SV[k], b = SV[(k + 1) % 10], u = R(); x = a[0] + (b[0] - a[0]) * u + gauss() * .012; y = a[1] + (b[1] - a[1]) * u + gauss() * .012; inten = .55 + R() * .3; size = .05; }
-  else if (m < .994) { do { x = R() * 2 - 1; y = R() * 2 - 1; } while (!inStar(x, y)); inten = .18 + .42 * (1 - Math.hypot(x, y)); size = .045; }
-  else { x = gauss() * .03; y = gauss() * .03; inten = 4.5; size = .26 + R() * .16; }
-  put(x, y, 0, Z3, TH.star, 4, size, R(), inten, R());
+for (let i = 0; i < N.star; i++) {   // the heart: a bright rim round a hollow, dusted centre
+  const a = R() * 6.28319, rim = i < N.star * .65, core = i >= N.star * .994, r = rim ? .94 + R() * .07 : Math.sqrt(R()) * .94;
+  let x = .058 * 16 * Math.pow(Math.sin(a), 3) * r, y = .0465 * (13 * Math.cos(a) - 5 * Math.cos(2 * a) - 2 * Math.cos(3 * a) - Math.cos(4 * a)) * r, inten = rim ? 1.5 + R() * 1.1 : .2 + R() * .4, size = rim ? .05 + R() * .035 : .035;
+  if (core) { x = gauss() * .03; y = gauss() * .03 - .06; inten = 1.6; size = .2 + R() * .14; }
+  put(x + gauss() * .008, y + gauss() * .008, 0, Z3, TH.star, 4, size, R(), inten, R());
 }
-for (let i = 0; i < N.garA; i++) put(R(), gauss() * .035, gauss() * .06, Z3, sc3(TH.garA, .75 + R() * .5), 1, .045 + R() * .02, R(), .8 + R() * .5, R());
-for (let i = 0; i < N.garB; i++) put(R(), gauss() * .015, gauss() * .02, Z3, sc3(TH.garB, .8 + R() * .4), 2, .035 + R() * .02, R(), R() < .05 ? 3 : .6 + R() * .6, R());
+// the light ribbon: three twisted strands (garA) and its drifting fringe (garB)
+for (let i = 0; i < N.garA; i++) put(R(), (i % 3 - 1) * .64 + (sgn() + sgn() + sgn()) / 3 * (i % 19 ? 1.25 : 2.8), sgn() * .02, Z3, sc3(mix3(TH.garA, TH.ivory, R()), .9 + R() * .6), 1, .036 + Math.pow(R(), 2.4) * .07, R(), .9 + R() * .6, R());
+for (let i = 0; i < N.garB; i++) put(R(), gauss() * 1.9, gauss() * .05, Z3, sc3(TH.garB, .8 + R() * .4), 2, .03 + R() * .025, R(), R() < .05 ? 3 : .4 + R() * .5, R());
 for (let i = 0; i < N.body; i++) {
-  let p, tip, inner = false, trunk = false; const m = R();
-  if (m < .6) { const s = Math.pow(R(), .62); p = onBranch(pickBranch(), s, true); tip = s; }
-  else if (m < .9) { const y = TREE.base + (1 - Math.sqrt(R())) * TREE.h, a = R() * 6.2832, r = envR(y) * (1 - Math.abs(gauss()) * .09); p = [Math.cos(a) * r, y, Math.sin(a) * r]; tip = .85; }
-  else if (m < .985) { const y = TREE.base + (1 - Math.sqrt(R())) * TREE.h, a = R() * 6.2832, r = envR(y) * Math.sqrt(R()) * .82; p = [Math.cos(a) * r, y, Math.sin(a) * r]; inner = true; tip = .2; }
-  else { const y = R() * (TREE.base + 1.6), a = R() * 6.2832, r = .2 * Math.sqrt(R()); p = [Math.cos(a) * r, y, Math.sin(a) * r]; trunk = true; tip = 0; }
-  let c; const q = R();
-  if (trunk) c = [.12, .06, .025];
-  else if (q < .025 * (.4 + tip)) c = sc3(TH.glint, .55 + R() * .4);
-  else if (q < .025 + .16 * tip * tip) c = sc3(TH.frost, .22 + R() * .3);
-  else c = sc3(mix3(TH.bodyA, TH.bodyB, Math.pow(R(), 1.3)), (.5 + .8 * tip) * (inner ? .55 : 1));
-  put(p[0], p[1], p[2], galaxy(), c, 0, .034 + R() * .026, R(), delayOf(p[1]), R());
+  const q = LEAF[i % LEAF.length], again = i >= LEAF.length ? .03 : 0, p = toScene(q), s = q[3];
+  const tier = .71 + .33 * (.5 + .5 * Math.sin(8.7 * q[1] + 1.13 * Math.sin(2 * Math.atan2(q[2], q[0]) + .26 * q[1])));
+  if (again) { p[0] += gauss() * again; p[1] += gauss() * again; p[2] += gauss() * again; }
+  put(p[0], p[1], p[2], galaxy(), sc3(roseTint(s), (.39 + .52 * s) * (.85 + .8 * s) * tier * q[5] * BODYK), 0, q[4] * SIZEK, R(), delayOf(p[1]), R());
 }
 for (let i = 0; i < N.dust; i++) { const r = 2.5 + Math.sqrt(R()) * 17, a = R() * 6.2832; put(Math.cos(a) * r, R() * 15, Math.sin(a) * r, Z3, sc3(R() < .7 ? TH.dust : TH.snow, .18 + R() * .3), 5, .026 + R() * .02, R(), 0, R()); }
 for (let i = 0; i < N.glit; i++) {   // floor glitter; a third of it traces three golden rings round the tree
@@ -568,21 +587,24 @@ void main(){
     col = mix(col, mix(g, col, 0.45), ks);
     br *= mix(1.0, face(p), e);
     float w = exp(-pow((p.y - uWave)*1.1, 2.0));
-    col += vec3(1.0, 0.8, 0.52)*w*(kind < 0.5 ? 0.3 : 1.0);
+    col += uGold*w*(kind < 0.5 ? 0.3 : 1.0);
   } else if (kind < 2.5) {
     float isB = step(1.5, kind);
     float u = fract(aPos.x + t*mix(0.008, -0.005, isB));
     float y = uTree.x + 0.06 + u*uTree.y*0.95;
     float tt = clamp((y - uTree.x)/uTree.y, 0.0, 1.0);
-    float Rg = uTree.z*0.93*pow(1.0 - tt, 0.92) + 0.12 + 0.06*isB;
-    float a = u*TAU*mix(5.5, -3.5, isB) + 1.9*isB;
+    float q1 = 1.0 - u, K = uTree.y/4.67;
+    float a = 0.92 + TAU*(2.82*q1 + 0.021*sin(q1*TAU*3.4));
+    float wv = a*1.61 + 1.8*q1, wd = (0.034 + 0.072*sqrt(q1))*(0.8 + 0.2*cos(wv)), of = aPos.y*wd;
+    float Rg = 0.135 + 1.70*pow(q1, 0.92) + 0.033*sin(a*3.0 + 0.31) + of*sin(wv);
     vec3 rad = vec3(cos(a), 0.0, sin(a));
-    p = rad*(Rg + aPos.y) + vec3(0.0, y + aPos.z, 0.0);
+    p = rad*(Rg*K + aPos.z);
+    p.y = uTree.x + (4.51 - 4.28*q1 + (0.029 + 0.029*q1)*sin(a*2.0 + 0.7) + of*(0.70 + 0.30*cos(wv)))*K + aPos.z;
     if (ks > 0.0) {
       float rr = 2.2 + u*15.0;
       float aa = u*TAU*1.7 + uGal*0.12 + 3.14159*isB;
       vec3 rn = vec3(cos(aa), 0.0, sin(aa));
-      vec3 gN = rn*(rr + aPos.y*5.0) + vec3(0.0, uNeb.y + sin(u*TAU*2.0 + t*0.25)*0.9 + aPos.z*4.0, 0.0);
+      vec3 gN = rn*(rr + aPos.y*0.18) + vec3(0.0, uNeb.y + sin(u*TAU*2.0 + t*0.25)*0.9 + aPos.z*4.0, 0.0);
       p = mix(p, gN, ks);
       p.xz *= 1.0 + 0.55*sin(ks*3.14159);
       p.y += sin(ks*3.14159)*1.2;
@@ -1459,10 +1481,10 @@ function render() {
   const c = P.comp; gl.useProgram(c.p);
   bindTex(0, RT.scene.tex); bindTex(1, RT.mips[0].tex); bindTex(2, streakTex); bindTex(3, RT.rays.tex); bindTex(4, dirtTex); bindTex(5, RT.cards.tex);
   i1(c, 'uScene', 0); i1(c, 'uBloom', 1); i1(c, 'uStreak', 2); i1(c, 'uRays', 3); i1(c, 'uDirt', 4); i1(c, 'uCards', 5);
-  f1(c, 'uBloomK', .2 * S.bloom / 100 * (1 + 1.4 * (st.flash + bf))); f1(c, 'uDirtK', .55); f1(c, 'uStreakK', 3.2 * (1 + 1.1 * (st.flash + bf)));
+  f1(c, 'uBloomK', .2 * S.bloom / 100 * (1 + 1.4 * (st.flash + bf))); f1(c, 'uDirtK', .55); f1(c, 'uStreakK', .8 * (1 + 1.1 * (st.flash + bf)));
   f1(c, 'uRaysK', sOn ? 3.2 * Math.min(st.star, 1.8) : 0); f1(c, 'uExp', (1 + .35 * (st.flash + .9 * bf)) * (1 - .3 * fA)); f1(c, 'uTime', simTime);
   f1(c, 'uCA', .014); f1(c, 'uGrain', .045); f1(c, 'uVig', .5); f1(c, 'uDec', 1 / ENC); f1(c, 'uFade', 1);
-  f3(c, 'uTint', [1, .8, .55]); f2(c, 'uRes', W, H);
+  f3(c, 'uTint', [1, .62, .8]); f2(c, 'uRes', W, H);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
 
