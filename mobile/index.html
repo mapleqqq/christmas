@@ -2208,7 +2208,7 @@ function enter() {
   if (!AUTO) startAudio(0);
 }
 function fastForward() { if (!started) return; const k = RM ? 1.8 : 1, Ti = (performance.now() - startAt) / 1000 * k; if (Ti < FF_T) startAt -= (FF_T - Ti) / k * 1000; }
-const introDone = () => started && (performance.now() - startAt) / 1000 * (RM ? 1.8 : 1) >= FF_T - .1;
+const introDone = () => started && gateEl.classList.contains('done');
 function setMode(m) {
   if (!interactive || m === mode) return;
   mode = m; lift = 1;
