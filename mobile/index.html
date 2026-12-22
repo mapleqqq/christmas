@@ -1734,6 +1734,10 @@ function clearMotion() {
 }
 function stopGesture(msg = '手势已关闭', error = false) {
   G.session++;
+  if (G.transfer && G.transfer.requests.size) {
+    releaseFiles(G.transfer);
+    G.loading = null;
+  }
   G.on = G.starting = false;
   if (G.stream) G.stream.getTracks().forEach(t => t.stop());
   G.stream = null;
@@ -1770,17 +1774,149 @@ async function withTimeout(p, ms) {
     })]);
   } finally { clearTimeout(timer); }
 }
-// The distributed folder contains the full landmark model, not the lite one.
-async function loadLocalHands() {
-  const base = new URL('mediapipe/hands/', document.baseURI);
+// Resource lengths and SHA-256 fingerprints for @mediapipe/hands 0.4.1675469240.
+// Only verified bytes from a second origin may be used as scripts or models.
+const HAND_ASSETS = {
+  'hands.js': [45581, 'poshyVU9YUOE9/RZYi5G4C48nP33OSkVovodYV4zhHM='],
+  'hands.binarypb': [550, 'q3bEIV/KmcwtsbWIXLg5jSEOWevmhSRfcuaStLWEIeQ='],
+  'hand_landmark_lite.tflite': [2071408, '1/3orBH4zgP4Zjd1v8Mj9PyfKjgGK09O+hQodO9bKkg='],
+  'hands_solution_packed_assets_loader.js': [8327, '0FwHOmKgyNLSHBi8jxWEJOzgB46gCmNulScIOxDKHhc='],
+  'hands_solution_packed_assets.data': [4326731, 'vc57Zr/Fs5uoakd3XJjgsYb+c/gwjCJ5+FKvTIn/30I='],
+  'hands_solution_simd_wasm_bin.js': [276479, 'dyAXLgd1Y25klV+xCRlYyClOAaoQDDJytZsqVDwCjLU='],
+  'hands_solution_simd_wasm_bin.wasm': [6026259, 'eO9+uG68ZCSsBrE/ibmh/AH/NeB1ION96YiHz4jAZlM='],
+  'hands_solution_wasm_bin.js': [276474, 'Lh+qmWWof0ljFuhXMcQb3h2bB91Ej2zTD1wiYrzTXik='],
+  'hands_solution_wasm_bin.wasm': [5917209, 'TnDq+AY+DprBDmgtnWtVwI0HiPCo1Jkl4uSEY2Um4Vc='],
+  'palm.bin': [1985440, '6aSq3fkN2laocjUwPPAOTC0/socl9o/Yh3KZfayQXBg='],
+  'simd.bin': [1809729, 'n7ivs0ziF5vNebCup+0qsVUGHm8M8mydQ6czW+5BBa0='],
+  'basic.bin': [1807909, 'RUUABYVr1QmHfPBNOgCM3SetomgQklkcDn2YV+m2Dac=']
+};
+const HAND_ROOT = 'mediapipe/hands/';
+const HAND_MIRRORS = [
+  'https://registry.npmmirror.com/@mediapipe/hands/0.4.1675469240/files/',
+  'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/'
+];
+function loadNotice(label) {
+  if (!G.starting && !G.on) return;
+  cameraLabel(label);
+  if ($('gStat').textContent !== label) gStat(label);
+}
+function handDownload(url, update, job) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('GET', url);
+    xhr.responseType = 'arraybuffer';
+    job.requests.add(xhr);
+    let timer;
+    // An active transfer may take longer on cellular. Switch only when stalled.
+    function watch(ms) { clearTimeout(timer); timer = setTimeout(() => xhr.abort(), ms); }
+    const finish = () => { clearTimeout(timer); job.requests.delete(xhr); };
+    xhr.onerror = xhr.onabort = xhr.ontimeout = () => { finish(); reject(new Error('transfer')); };
+    xhr.onprogress = e => { watch(8000); update(e.loaded); };
+    xhr.onload = () => {
+      finish();
+      if (xhr.status === 200 && xhr.response) resolve(xhr.response);
+      else reject(new Error('HTTP ' + xhr.status));
+    };
+    watch(5500);
+    xhr.send();
+  });
+}
+async function checkHandFile(bytes, name, external) {
+  const [size, hash] = HAND_ASSETS[name];
+  if (bytes.byteLength !== size) throw new Error('length');
+  if (window.crypto && crypto.subtle) {
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    if (btoa(String.fromCharCode(...new Uint8Array(digest))) !== hash) throw new Error('hash');
+  } else if (external) throw new Error('unverified');
+}
+async function mobileFiles(job, basic) {
+  // Probe with the same SIMD instruction as hands.js. Both runtime variants ship locally.
+  let simd = false;
+  if (!basic) {
+    try {
+      await WebAssembly.instantiate(new Uint8Array([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,10,9,1,7,0,65,0,253,15,26,11]));
+      simd = true;
+    } catch (_) { }
+  }
+  const runtime = simd ? 'hands_solution_simd_wasm_bin' : 'hands_solution_wasm_bin';
+  const pack = 'hands_solution_packed_assets.data';
+  const small = { [pack]: 'palm.bin' };
+  if (typeof DecompressionStream === 'function') small[runtime + '.wasm'] = simd ? 'simd.bin' : 'basic.bin';
+  const names = ['hands.js','hands.binarypb','hands_solution_packed_assets_loader.js',
+                 runtime + '.js',runtime + '.wasm','hand_landmark_lite.tflite',pack];
+  const weights = names.map(n => HAND_ASSETS[small[n] || n][0]);
+  const total = weights.reduce((a,b) => a + b), parts = names.map(() => 0);
+  const urls = {};
+  let retrying = false;
+  function progress(i, fraction) {
+    if (job.cancelled) return;
+    parts[i] = Math.max(parts[i], weights[i] * Math.min(1, fraction));
+    const pct = Math.min(99, Math.floor(parts.reduce((a,b) => a+b) * 100 / total));
+    loadNotice((retrying ? '正在重试 ' : '手势加载中 ') + pct + '%');
+  }
+  async function asset(name, i) {
+    const candidates = [HAND_ROOT, ...HAND_MIRRORS];
+    if (small[name]) candidates.unshift('mediapipe/lite/');
+    for (const base of candidates) {
+      if (job.cancelled) throw new Error('cancelled');
+      const file = base === 'mediapipe/lite/' ? small[name] : name;
+      const external = base.startsWith('https:');
+      try {
+        let bytes = await handDownload(base + file, n => progress(i,n / HAND_ASSETS[file][0]), job);
+        await checkHandFile(bytes,file,external);
+        if (file === 'palm.bin') {
+          // Keep the vendor loader's fixed file offsets. Only the lite palm model is used.
+          const data = new Uint8Array(HAND_ASSETS[pack][0]);
+          data.set([76,101,102,116,10,82,105,103,104,116,10]); // Left and Right labels
+          data.set(new Uint8Array(bytes),2341291);
+          bytes = data.buffer;
+        } else if (file !== name) {
+          const decoded = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+          bytes = await new Response(decoded).arrayBuffer();
+          await checkHandFile(bytes,name,false);
+        }
+        if (job.cancelled) throw new Error('cancelled');
+        const type = name.endsWith('.js') ? 'text/javascript' : name.endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream';
+        urls[name] = URL.createObjectURL(new Blob([bytes], { type }));
+        job.urls.push(urls[name]);
+        progress(i,1);
+        return;
+      } catch (e) {
+        if (job.cancelled) throw new Error('cancelled');
+        retrying = true;
+        progress(i,0);
+      }
+    }
+    const reason = name.endsWith('.wasm') ? '运行库' : name.endsWith('.js') ? '脚本' : '模型';
+    throw new Error(reason + '下载失败');
+  }
+  progress(0,0);
+  await Promise.all(names.map(asset));
+  // If the browser supports SIMD but its accelerated runtime fails, supply
+  // the matching basic glue and binary together on the next attempt.
+  if (!simd) {
+    urls['hands_solution_simd_wasm_bin.js'] = urls['hands_solution_wasm_bin.js'];
+    urls['hands_solution_simd_wasm_bin.wasm'] = urls['hands_solution_wasm_bin.wasm'];
+  }
+  return name => urls[name] || new URL(HAND_ROOT + name, document.baseURI).href;
+}
+function releaseFiles(job) {
+  job.cancelled = true;
+  for (const req of job.requests) req.abort();
+  for (const url of job.urls) URL.revokeObjectURL(url);
+  job.urls.length = 0;
+}
+async function loadLocalHands(locateFile, lite, cpu) {
   if (!window.Hands) await new Promise((resolve, reject) => {
     const sc = document.createElement('script');
-    sc.src = new URL('hands.js', base).href;
+    sc.src = locateFile('hands.js');
     sc.onload = resolve; sc.onerror = reject;
     document.head.appendChild(sc);
   });
-  const h = new window.Hands({ locateFile: f => new URL(f, base).href });
-  h.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: .55, minTrackingConfidence: .55 });
+  const h = new window.Hands({ locateFile });
+  const opts = { maxNumHands: 1, modelComplexity: lite ? 0 : 1, minDetectionConfidence: .55, minTrackingConfidence: .55 };
+  if (lite) opts.useCpuInference = cpu;
+  h.setOptions(opts);
   let result;
   h.onResults(r => { result = r.multiHandLandmarks && r.multiHandLandmarks[0]; });
   await h.initialize();
@@ -1789,6 +1925,19 @@ async function loadLocalHands() {
     await h.send({ image: video });
     return result;
   } };
+}
+async function mobileHands(basic) {
+  const job = { requests: new Set(), urls: [], cancelled: false };
+  G.transfer = job;
+  try {
+    const locate = await mobileFiles(job,basic);
+    if (job.cancelled) throw new Error('cancelled');
+    loadNotice(basic ? '正在启动兼容模式…' : '正在启动手势…');
+    return await withTimeout(loadLocalHands(locate, true, true), 16000);
+  } finally {
+    if (G.transfer === job) G.transfer = null;
+    releaseFiles(job);
+  }
 }
 async function loadTasksHL() {
   const lib = withTimeout((async () => {
@@ -1809,15 +1958,39 @@ async function loadTasksHL() {
 }
 async function getEngine(fallback = false) {
   if (G.engine) return G.engine;
-  if (!G.loading) G.loading = (async () => {
-    if (!fallback && /^https?:$/.test(location.protocol)) {
-      try { return await withTimeout(loadLocalHands(), 60000); } catch (_) { /* Try CPU vision below. */ }
+  if (G.loading) return G.loading;
+  const start = async () => {
+    const direct = f => new URL(HAND_ROOT + f, document.baseURI).href;
+    if (typeof WebAssembly !== 'object') throw new Error('缺少运行环境');
+    if (/^https?:$/.test(location.protocol)) {
+      if (MOBILE) {
+        try {
+          const engine = await mobileHands(fallback);
+          engine.compat = fallback;
+          return engine;
+        } catch (e) {
+          if (e && e.message && (e.message === 'cancelled' || e.message.endsWith('下载失败'))) throw e;
+          // Some embedded browsers disallow blob: scripts. Use direct same-origin URLs.
+          loadNotice('正在切换兼容模式…');
+          const engine = await withTimeout(loadLocalHands(direct, true, false), 30000);
+          engine.compat = true;
+          return engine;
+        }
+      }
+      if (!fallback) {
+        try { return await withTimeout(loadLocalHands(direct, false), 60000); } catch (_) { }
+      }
     }
     const hl = await loadTasksHL();
     if (!hl) throw new Error('model');
     return { local: false, close: () => hl.close(), detect: (v, t) => hl.detectForVideo(v, t).landmarks[0] };
-  })().then(engine => G.engine = engine).finally(() => { G.loading = null; });
-  return G.loading;
+  };
+  const pending = start().then(engine => {
+    if (G.loading !== pending) { engine.close(); throw new Error('cancelled'); }
+    return G.engine = engine;
+  }).finally(() => { if (G.loading === pending) G.loading = null; });
+  G.loading = pending;
+  return pending;
 }
 async function gestureToggle() {
   if (G.starting || G.on) { stopGesture(); return; }
@@ -1855,8 +2028,12 @@ async function gestureToggle() {
   cameraLabel('正在加载手势…'); gStat('首次开启需要下载手势模型，请稍候');
   const cap = MOBILE ? 1 : 1.5;
   if (rscale > cap) { rscale = cap; needResize = true; }
-  try { await getEngine(); } catch (_) {
-    if (session === G.session) stopGesture('手势加载失败，请检查网络，或直接用手指拖动', true);
+  try { await getEngine(); } catch (e) {
+    if (session === G.session) {
+      const msg = e && e.message && e.message.endsWith('下载失败') ? '手势' + e.message + '，请切换网络后再点手掌图标' :
+        '浏览器未能启动识别，请用其他浏览器打开，或直接拖动屏幕';
+      stopGesture(msg, true);
+    }
     return;
   }
   if (session !== G.session) return;
@@ -1958,11 +2135,14 @@ async function detectFrame(v, now) {
     if (++G.failures < 3 && e.message !== 'timeout') return;
     G.engine = null;
     try { Promise.resolve(engine.close()).catch(() => {}); } catch (_) { }
-    if (engine.local) {
+    if (engine.local && !engine.compat) {
       cameraLabel('正在切换识别模式…');
       try {
         await getEngine(true);
-        if (session === G.session) G.failures = 0;
+        if (session === G.session) {
+          G.failures = 0; G.det = performance.now();
+          gStat('兼容模式已开启，画面在本机处理');
+        }
         return;
       } catch (_) { }
     }
